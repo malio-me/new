@@ -1,3 +1,6 @@
+import {embodiedCapability} from './native-durability.mjs';
+import {staminaRecovery} from './physical-health.mjs';
+import {evolvedAttack} from './biological-evolution.mjs';
 // Actor-targeted combat uses the engine's contextual action, roll and health owners.
 import {validatePhysical,preparePhysical} from './physical-health.mjs';
 import {offensiveSystem,nativeOffense} from './combat-offense.mjs';
@@ -10,6 +13,7 @@ import {deliveryPrecision,nativeEvasion,refinedNative} from './native-combat-del
 import {authorityContest} from './combat-authority.mjs';
 import {tacticalBreach,supportedPressure} from './combat-survival.mjs';
 import {domainContest,combinedAuthorityPressure} from './combat-domains.mjs';
+import {validateHunterCounter,prepareHunterCounter} from './adventurer-contracts.mjs';
 import {weaponDelivery,armorDelivery,spendEquipmentWear} from './crafted-equipment.mjs';
 import {validInvestment} from './combat-investment.mjs';
 import {trackingDefinition,prepareTracking} from './combat-pursuit.mjs';
@@ -18,7 +22,7 @@ const int=(x,min=0,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(x)&&x>=min
 const live=(s,a)=>!!s.actors[a]?.living&&s.actors[a].living.health.hp>0&&!s.lifecycles?.[a]?.death&&!s.reincarnations?.[a];
 const modes=['evade','brace','counter'],WINDOW=30;
 const native=['martialUse','martialIntentUse','arcaneUse','runicUse','soulAccess','dimensionalUse','transmutationUse','covenantUse','mysticismUse','godhoodUse'];
-const basic=['location','progress','secret','context','combat'];
+const basic=['location','progress','secret','context','combat','beastUtility'];
 export function validateCombat(s){
  for(const [id,t] of Object.entries(s.targets)){if(!own(t,'combat'))continue;const c=t.combat,a=t.context?.actorId;
   if(!rec(c)||!t.context||!s.actors[a]?.living||!only(t,[...basic,...native])||native.filter(k=>own(t,k)).length>1||!validCombatRoutine(s,t)||!validInvestment(s,t))throw Error('invalid combat target');
@@ -47,7 +51,8 @@ export function validateCombat(s){
    if(!only(c,['kind','opponents','damage','damageKind','fatal','injury','requires','scaling','tempo','repeatable','investment'])||!Array.isArray(c.opponents)||c.opponents.length<2||c.opponents.length>12||new Set(c.opponents).size!==c.opponents.length||c.opponents.some(b=>typeof b!=='string'||b===a||!own(s.actors,b)||!s.actors[b].living||c.fatal===true&&!own(s.lifecycles,b))||!int(c.damage,c.opponents.length)||!['kinetic','magical','spiritual'].includes(c.damageKind)||c.scaling!=='native'||!offensiveSystem(t)||!['committed','heavy'].includes(c.tempo)||t.context.seconds<tempoProfile(c.tempo).seconds)throw Error('invalid combat area');
    validatePhysical({physical:{requires:c.requires,onSuccess:effect(c)}});continue;
   }
-  if(c.kind!=='strike'||!only(c,['kind','opponent','damage','damageKind','fatal','injury','requires','scaling','tempo','repeatable','investment','weapon','weaponPower'])||own(c,'weapon')&&c.weapon!==true||own(c,'weaponPower')&&(c.weaponPower!==true||c.weapon!==true)||c.opponent===a||!own(s.actors,c.opponent)||!s.actors[c.opponent].living||!int(c.damage,1)||!['kinetic','magical','spiritual'].includes(c.damageKind)||c.fatal===true&&!own(s.lifecycles,c.opponent))throw Error('invalid combat strike');
+  if(c.kind!=='strike'||!only(c,['kind','opponent','damage','damageKind','fatal','injury','requires','scaling','tempo','repeatable','investment','weapon','weaponPower','naturalForm','hunterKit'])||own(c,'weapon')&&c.weapon!==true||own(c,'weaponPower')&&(c.weaponPower!==true||c.weapon!==true)||c.opponent===a||!own(s.actors,c.opponent)||!s.actors[c.opponent].living||!int(c.damage,1)||!['kinetic','magical','spiritual'].includes(c.damageKind)||c.fatal===true&&!own(s.lifecycles,c.opponent))throw Error('invalid combat strike');
+  validateHunterCounter(s,t);
   if(own(c,'scaling')&&(!['native','patronage'].includes(c.scaling)||!offensiveSystem(t)||c.scaling==='patronage'&&native.some(k=>own(t,k)))||['covenantUse','mysticismUse','godhoodUse'].some(k=>own(t,k))&&c.scaling!=='native')throw Error('invalid native combat scaling');
   if(own(c,'tempo')&&(!tempoProfile(c.tempo)||t.context.seconds<tempoProfile(c.tempo).seconds))throw Error('invalid combat tempo');
   validatePhysical({physical:{requires:c.requires,onSuccess:effect(c)}});
@@ -68,7 +73,10 @@ function effect(c){return {damage:c.damage,damageKind:c.damageKind,...(own(c,'fa
 export function activeCombatGuard(s,a,seconds=0){const g=s.actors[a]?.combatGuard;return live(s,a)&&g&&s.targets[g.targetId]?.location===s.actors[a].location&&g.until>s.time&&g.until-s.time>=seconds?g:null;}
 export function prepareCombat(s,q,t,seconds,plans={}){const c=t.combat;if(!c)return null;const a=q.actorId,bad={reason:'combat-capability'};
  if(q.intent!=='attempt'||t.context.actorId!==a||!live(s,a)||s.actors[a].location!==t.location||s.actors[a].living.health.injuries.some(i=>i.blocks?.some(k=>c.requires?.includes(k))))return bad;
- if(c.kind==='recover')return activeRecovery(s,a)?{kind:'recover'}:{reason:'combat-recovery-unneeded'};
+ if(c.kind==='recover'){
+  const h=s.actors[a].living.health,staminaGain=Object.hasOwn(h,'stamina')?staminaRecovery(h,Math.floor(seconds/2)):0;
+  return activeRecovery(s,a)||staminaGain?{kind:'recover',...(staminaGain?{staminaGain}:{})}:{reason:'combat-recovery-unneeded'};
+ }
  if(activeRecovery(s,a))return {reason:'combat-recovering'};
  if(c.kind==='track')return prepareTracking(s,q,t,plans);
  if(c.kind==='battlefield'){const field=prepareBattlefield(s,q,t,seconds,plans);return field.reason?field:{...field,precision:deliveryPrecision(s,a,t,field.power.system,plans)};}
@@ -97,8 +105,12 @@ export function prepareCombat(s,q,t,seconds,plans={}){const c=t.combat;if(!c)ret
  const b=c.opponent;if(!live(s,b)||s.actors[b].location!==t.location)return {reason:'combat-opponent-unavailable'};
  const offense=c.scaling?nativeOffense(s,a,t,plans):null;if(offense?.reason)return offense;
  const weapon=weaponDelivery(s,a,t,offense,seconds);if(weapon?.reason)return weapon;
- const p=prepareImpact(s,q,t,seconds,weapon?.damage??offense?.potentialDamage??c.damage,offense,!!offense&&!!refinedNative(s,a,t,offense.system,plans));if(p.reason)return p;
- return {...p,...(tempo?{tempo}:{}),...(offense?{offense}:{}),...(weapon?{weapon}:{}),...(offense||weapon?{precision:(offense?deliveryPrecision(s,a,t,offense.system,plans):0)+(weapon?.precision??0)}:{})};
+ const kit=prepareHunterCounter(s,q,t);if(kit?.reason)return kit;
+ const baseDamage=weapon?.damage??offense?.potentialDamage??Math.min(Number.MAX_SAFE_INTEGER-evolvedAttack(s,a,t),c.damage)+evolvedAttack(s,a,t);
+ const body=embodiedCapability(s,a),unarmed=c.damageKind==='kinetic'&&!c.weapon&&!c.naturalForm&&!c.hunterKit&&!offense&&!native.some(k=>own(t,k));
+ const damage=unarmed?Number([BigInt(baseDamage)*BigInt(body.force),BigInt(Number.MAX_SAFE_INTEGER)].reduce((x,y)=>x<y?x:y)):baseDamage;
+ const p=prepareImpact(s,q,t,seconds,damage,offense,!!offense&&!!refinedNative(s,a,t,offense.system,plans));if(p.reason)return p;
+ return {...p,...(kit?{kit}:{}),...(tempo?{tempo}:{}),...(offense?{offense}:{}),...(weapon?{weapon}:{}),...(offense||weapon?{precision:(offense?deliveryPrecision(s,a,t,offense.system,plans):0)+(weapon?.precision??0)}:{})};
 }
 function prepareImpact(s,q,t,seconds,damage,offense,refined){
  const c=t.combat,b=c.opponent,x=s.actors[b];
@@ -108,7 +120,7 @@ function prepareImpact(s,q,t,seconds,damage,offense,refined){
  const domain=domainContest(s,q.actorId,b,t,seconds,offense,refined);
  const support=supportedPressure(combinedAuthorityPressure(contest,domain),group),pressure=support.adjustment;
  const breach=tacticalBreach(t,refined,group,opening);
- const dc=Math.max(1,10+Math.floor((x.attribute-10)/2)+x.proficiency+(guard?.mode==='evade'?4:0)-opening+(group?.adjustment??0)+nativeEvasion(s,b,c.damageKind)+pressure);if(!int(dc,1))return {reason:'overflow'};
+ const dc=Math.max(1,10+Math.floor((x.attribute-10)/2)+x.proficiency+(guard?.mode==='evade'?4:0)-opening+(group?.adjustment??0) +nativeEvasion(s,b,c.damageKind)+pressure+(c.damageKind==='kinetic'?embodiedCapability(s,b).agility-embodiedCapability(s,q.actorId).agility:0));if(!int(dc,1))return {reason:'overflow'};
  const physical=preparePhysical(x,{physical:{onSuccess:effect({...c,damage})}},s.revision,q.targetId);if(physical.reason)return physical;
  return {kind:'strike',opponent:b,dc,physical,guard:guard?.mode??null,...(group?{group}:{}),...(opening?{opening}:{}),...(guard?.counter?{counter:guard.counter}:{}),...(contest?{authorityContest:contest.report}:{}),...(domain?{domainContest:domain.report}:{}),...(breach?{breach}:{}),...(support.support?{authoritySupport:support.support}:{}),...((contest&&domain||support.support)?{authorityPressure:pressure>0?'suppressed':pressure<0?'dominant':'contested'}:{})};
 }

@@ -2,7 +2,7 @@ import {deepenSoulLaw} from './soul-architecture.mjs';
 import {soulHeritage,soulAptitudes,supremeSoulNames} from './soul-identity.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {fixture,resolve,validate,view,worldView,nextNpcTurn} from './engine.mjs';
+import {fixture,resolve,validate,view,worldView,nextNpcTurn,nativeProgressionOptions} from './engine.mjs';
 import {ordinaryHuman} from './living-actor.mjs';
 import {emptyWorld} from './world-registry.mjs';
 import {candidateSoulLaw,transformations,soulGroups,soulStructures} from './soul.mjs';
@@ -68,7 +68,7 @@ test('Undying Soul survives bodily death at its earned anchor without restoring 
 test('Undying survival fails without reserve or at another location and pre-Undying deaths stay final',()=>{let s=undyingReady(),n=structuredClone(s);n.souls.a.su=19;let r=act(n,'fatal','practice');assert.equal(r.result.survivingSoul,undefined);reject(r.state,'use-disembodied','deceased','attempt');n=structuredClone(s);n.actors.a.location='astral';n.targets.fatal.location='astral';r=act(n,'fatal','practice');assert.equal(r.result.survivingSoul,undefined);r=act(trueReady(),'fatal','practice');assert.equal(r.result.survivingSoul,undefined);});
 test('Sovereign authority increases only after proof and World Soul is bound to its established realm',()=>{let s=sovereignReady();assert.equal(rank(s),15);assert.equal(sv(s).authority,12);reject(s,'use-world','soul-capability','attempt');s=worldReady();assert.equal(rank(s),16);assert.equal(sv(s).apex.world,'yard');const r=act(s,'use-world','attempt');assert.equal(r.result.success,true);let n=step(s,'route','move');n.targets['use-world'].location='astral';reject(n,'use-world','soul-capability','attempt');});
 test('Astral Soul reaches only the earned realm through a known link, without moving the physical body',()=>{let s=astralReady();assert.equal(rank(s),17);assert.equal(s.actors.a.location,'astral');const v=sv(s).su,r=act(s,'use-astral','attempt');assert.equal(r.result.success,true);assert.equal(r.state.actors.a.location,'astral');assert.equal(r.state.souls.a.su,v-3);assert.deepEqual(r.result.discovery.learned,['fact-insight']);reject(s,'use-world','access','attempt');const n=structuredClone(s);n.targets['use-astral'].location='elsewhere';reject(n,'use-astral','access','attempt');});
-test('Primordial Soul requires full conventional anatomy and converts bounded spiritual strain into SU expenditure',()=>{let s=astralReady();reject(s,'unify-origin');s.souls.a.open.push(...soulStructures.filter(k=>!s.souls.a.open.includes(k)));validate(s);s=step(s,'astralEssence');s=recharge(s,'astralFill',150);s=step(step(s,'unify-origin'),'primordial-soul');assert.equal(rank(s),18);assert.equal(sv(s).transformation.next,null);const v=sv(s).su,c=sv(s).coherence,h=s.actors.a.living.health.hp,r=act(s,'remoteHit','practice');assert.equal(r.result.health.soulDamage.resisted,8);assert.equal(r.state.souls.a.su,v-8);assert.equal(r.state.souls.a.coherence,c);assert.equal(r.state.actors.a.living.health.hp,h-8);});
+test('Primordial Soul requires full conventional anatomy and converts bounded spiritual strain into SU expenditure',()=>{let s=astralReady();reject(s,'unify-origin');const missing=soulStructures.filter(k=>!s.souls.a.open.includes(k));for(let i=0;i<missing.length;i+=80){const targets=Object.fromEntries(missing.slice(i,i+80).map(subject=>['earned-'+subject,{...t('open-structure',{subject,su:s.soulLaws.sc.structureCost}),location:'astral'}]));const r=gm(s,{targets});assert.equal(r.result.status,'committed',r.result.detail);s=r.state;}for(const subject of missing){if(s.souls.a.su<s.soulLaws.sc.structureCost)s=recharge(s,'astralFill',100);s=step(s,'earned-'+subject);}assert.equal(s.souls.a.open.length,268);validate(s);s=step(s,'astralEssence');s=recharge(s,'astralFill',150);s=step(step(s,'unify-origin'),'primordial-soul');assert.equal(rank(s),18);assert.equal(sv(s).transformation.next,null);const v=sv(s).su,c=sv(s).coherence,h=s.actors.a.living.health.hp,r=act(s,'remoteHit','practice');assert.equal(r.result.health.soulDamage.resisted,8);assert.equal(r.state.souls.a.su,v-8);assert.equal(r.state.souls.a.coherence,c);assert.equal(r.state.actors.a.living.health.hp,h-8);});
 test('apex proof failure spends resources; fabricated trial or impure remote action rejected',()=>{const s=undyingReady(),n=structuredClone(s);n.souls.a.apex.trials.push('world-soul');assert.throws(()=>validate(n),/invalid soul apex state/);const bad={...s.targets['use-disembodied'],physical:{onSuccess:{damage:1}}};assert.equal(gm(s,{targets:{bad}}).result.reason,'world-definition');const t=apexReady();for(const k of ['channel-13','node-49','anchor-49','veil-2','integrate-identity']){Object.assign(t,step(t,k));}t.actors.a.attribute=10;t.actors.a.proficiency=0;t.targets['true-soul'].soul.dc=20;const r=act(t,'true-soul');assert.equal(r.result.success,false);assert.equal(rank(r.state),12);assert.equal(sv(r.state).su,sv(t).su-18);assert.equal(sv(r.state).essence,sv(t).essence-20);});
 test('soul survival is journaled atomically and replay does not charge survival twice',()=>{const s=undyingReady(),request=q(s,'fatal','practice'),p=prepare({revision:'one',text:JSON.stringify(s)},request,'player');assert.equal(p.kind,'write');const n=decode(p.after,'disposable'),r=resolve(s,request,'player');assert.deepEqual(reconcile({text:p.after},request,'player'),r.result);assert.deepEqual(resolve(n,request,'player'),{state:n,result:r.result});assert.equal(sv(n).apex.surviving,true);});
 const identitySetup=(traits=[],focus='essence-architecture',profile='C')=>setup(profile,false,false,{traits,focus});
@@ -177,14 +177,14 @@ test('attained Soul Projection can mend a specific spiritual anchor wound withou
 
 import {candidateArcaneLaw,registerArcane,arcaneView} from './arcane.mjs';
 import {withArcaneRefinement} from './arcane-refinement.mjs';
-test('cross-system calibration: attained Soul and Arcane applications respect independently paid channel-specific wards',()=>{
- let s=projected(2);s.soulLaws.sc=withSoulRefinement(s.soulLaws.sc);
+test('cross-system calibration: attained Soul and Arcane applications respect independently paid channel-specific wards',ctx=>{
+ function encounter(profile){let s=projected(2);s.soulLaws.sc=withSoulRefinement(s.soulLaws.sc);
  s.actors.b={...combatDummy(),attribute:200};
  const l=withArcaneRefinement(candidateArcaneLaw(3)),spells={
   'spark-1':{law:'ac',name:'Spark lance',components:['flame','lance'],seconds:2},
   'spark-2':{law:'ac',name:'Focused spark',components:['flame','lance','focus'],seconds:2}
  };
- registerArcane(s,{arcaneLaws:{ac:l},arcaneSpells:spells,arcaneEnroll:{b:{law:'ac',talent:{group:'magic',disciplines:['arcane'],profile:'F'}}}});
+ registerArcane(s,{arcaneLaws:{ac:l},arcaneSpells:spells,arcaneEnroll:{b:{law:'ac',talent:{group:'magic',disciplines:['arcane'],profile}}}});
  function train(kind,extra={}){
   s.targets.arcTraining={location:'yard',progress:0,arcane:{law:'ac',kind,seconds:2,dc:1,...extra}};
   const r=resolve(s,{...q(s,'arcTraining','cultivate-arcane'),actorId:'b'},'defender');
@@ -219,4 +219,59 @@ test('cross-system calibration: attained Soul and Arcane applications respect in
  assert.ok(ar.state.actors.b.mana<magical.actors.b.mana);assert.equal(ar.state.souls.a.su,magical.souls.a.su);
  assert.deepEqual(ar.state.souls.a.ward,magical.souls.a.ward);
  for(const r of [sr,ar]){const x=r.result.combat.impact;assert.equal(x.output,x.guardAndCover+x.nativeAbsorbed+x.delivered);}
+ return {profile,arcaneCircle:magical.arcane.b.circle,soulTransformation:spiritual.souls.a.proofs.length,arcaneMana:-ar.result.manaDelta,arcaneDamage:ar.result.combat.damage,soulUnits:spiritual.souls.a.su-sr.state.souls.a.su,soulDamage:sr.result.combat.damage};
+ }
+ const results=['F','B','SS'].map(encounter);assert.ok(results.every(x=>x.arcaneCircle===2&&x.soulTransformation===9));assert.ok(results[0].arcaneMana>=results[1].arcaneMana&&results[1].arcaneMana>=results[2].arcaneMana);ctx.diagnostic('Actual native cross-discipline delivery '+JSON.stringify(results));
+});
+
+test('contextual conventional soul openings resolve once through the ordinary gameplay host',async()=>{
+ const {executeGameplay,inspectProgression}=await import('./gameplay.mjs');
+ let s=setup();s=step(s,'awaken');s=step(s,'fill');
+ // The test uses the same conventional law as the continental curriculum;
+ // a second training location supplies an ordinary opening template.
+ s.soulLaws['foundation-soul']=s.soulLaws.sc;
+ s.souls.a.law='foundation-soul';
+ for(const t of Object.values(s.targets))if(t.soul?.law==='sc')t.soul.law='foundation-soul';else if(t.soulAccess?.law==='sc')t.soulAccess.law='foundation-soul';else if(t.soulInsight?.law==='sc')t.soulInsight.law='foundation-soul';
+ // Keep sc registered for any unrelated fixture-specific references.
+ const remote=gm(s,{targets:{'remote-facet-7':{location:'other-yard',progress:0,soul:{law:'foundation-soul',kind:'open-structure',seconds:120,cost:0,dc:8,su:1,subject:'facet-7'}}}});
+ assert.equal(remote.result.status,'committed',JSON.stringify(remote.result));s=remote.state;
+ const old=JSON.stringify(s),options=nativeProgressionOptions(s,'a','player'),option=options.find(x=>x.source==='contextual'&&x.subject==='facet-7');
+ assert.ok(option);assert.equal(JSON.stringify(s),old);
+ let providerRevision='0',writes=0;
+ const provider={read:async()=>({text:JSON.stringify(s),revision:providerRevision}),replace:async(revision,before,after)=>{assert.equal(revision,providerRevision);assert.equal(before,JSON.stringify(s));s=JSON.parse(after);validate(s);providerRevision=String(++writes);}};
+ const snapshot=await provider.read(),projection=inspectProgression(snapshot,s.campaignId,'player','a');assert.ok(projection.options.some(x=>x.targetId===option.targetId));assert.throws(()=>inspectProgression(snapshot,s.campaignId,'other','a'),/unauthorized/);
+ const request={...q(s,option.targetId,option.intent),requestId:'contextual-soul-opening'};
+ const rejected=await executeGameplay(provider,{...request,targetId:'native-training-forged'},'player',{worldTurns:0});assert.equal(rejected.status,'rejected');assert.equal(writes,0);
+ const rev=s.revision,su=s.souls.a.su,result=await executeGameplay(provider,request,'player',{worldTurns:0});
+ assert.equal(result.status,'committed');assert.equal(result.success,true);assert.equal(s.revision,rev+1);assert.equal(s.souls.a.su,su-1);assert.ok(s.souls.a.open.includes('facet-7'));
+ assert.deepEqual(await executeGameplay(provider,request,'player',{worldTurns:0}),result);assert.equal(writes,1);
+ assert.ok(!nativeProgressionOptions(s,'a','player').some(x=>x.targetId===option.targetId));
+});
+
+test('expressed Soul gift becomes a contextual personal action without duplicating a source or granting essence',()=>{
+ let s=perception(identitySetup(['heaven-devouring-core']));s=step(s,'gather');
+ const options=()=>nativeProgressionOptions(s,'a','player').filter(x=>x.kind==='devour-essence');
+ assert.deepEqual(options(),[]);
+ s=step(s,'awaken-heaven-devouring-core');
+ const before=JSON.stringify(s),choice=options().find(x=>x.source==='contextual');assert.ok(choice);assert.equal(JSON.stringify(s),before);
+ const v=sv(s).su,essence=sv(s).essence,cap=sv(s).capacity;
+ const request=q(s,choice.targetId,choice.intent),result=resolve(s,request,'player');
+ assert.equal(result.result.status,'committed',JSON.stringify(result.result));assert.equal(result.result.success,true);s=result.state;
+ assert.equal(sv(s).su,Math.min(cap,v+30));assert.equal(sv(s).essence,essence-5);assert.equal(rank(s),2);
+ assert.deepEqual(resolve(s,request,'player'),result);validate(s);
+});
+
+test('motivated independent Soul practitioner considers its expressed gift through ordinary NPC selection',()=>{
+ let s=perception(identitySetup(['heaven-devouring-core']));s=step(step(s,'gather'),'awaken-heaven-devouring-core');
+ const a=s.actors.a;
+ a.controller='world';a.agency={personality:{ambition:80,diligence:80,caution:80,compassion:40,sociability:40},relationships:{},goals:[],memory:[],consents:[],shareable:[],carePolicy:'trusted',routine:{interval:10,nextAt:s.time}};
+ validate(s);
+ const before=JSON.stringify(s),request=nextNpcTurn(s,'world');assert.ok(request);assert.equal(JSON.stringify(s),before);
+ const essence=s.souls.a.essence,su=s.souls.a.su,r=resolve(s,request,'world');
+ assert.equal(r.result.status,'committed',JSON.stringify(r.result));assert.equal(r.result.success,true);
+ assert.equal(r.state.targets[r.result.npcAction.targetId].soul.kind,'devour-essence');
+ assert.equal(r.state.souls.a.essence,essence-5);assert.ok(r.state.souls.a.su>su);
+ assert.equal(r.state.actors.a.agency.routine.nextAt,r.state.time+10);assert.equal(r.state.revision,s.revision+1);
+ assert.deepEqual(resolve(r.state,request,'world'),r);validate(r.state);
+ const reluctant=structuredClone(s);reluctant.actors.a.agency.personality.ambition=10;reluctant.actors.a.agency.personality.diligence=10;assert.equal(nextNpcTurn(reluctant,'world'),null);
 });

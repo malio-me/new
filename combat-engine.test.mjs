@@ -638,3 +638,128 @@ test('combat expenditure accounts for donor wear and one-use sacred and divine a
  const delegated=combatExpenditure({action:{cost:2},godhood:{kind:'use-delegated',source:'patron',sourceDeu:5000}});
  assert.deepEqual(delegated,[{resource:'mana',amount:2,owner:'actor'},{resource:'DEU',amount:5000,owner:'patron'},{resource:'divine-manifestation-uses',amount:1,owner:'patron'},{resource:'divine-grant',amount:1,owner:'patron'}]);
 });
+
+test('A04: equal and unequal opponents exchange actual paid attacks until their current funding is exhausted',ctx=>{
+ function encounter(stronger,seed=undefined){
+  let s=setup();if(seed!==undefined)s.rng=seed;
+  s.actors.a.attribute=stronger?80:20;s.actors.b.attribute=20;
+  for(const id of ['a','b']){s.actors[id].mana=12;s.actors[id].proficiency=0;}
+  strike(s,'a-attack',{damage:12,repeatable:true});
+  target(s,'b-attack','b',{kind:'strike',opponent:'a',damage:12,damageKind:'kinetic',repeatable:true});
+  const initial=s.time,exchanges=[];
+  const ready=(id)=>view(s,id,s.actors[id].controller).combatOptions.find(x=>x.targetId===id+'-attack');
+  for(let round=0;round<4;round++)for(const id of ['a','b']){
+   const other=id==='a'?'b':'a',option=ready(id),before=s.actors[other].living.health.hp;
+   assert.equal(option.ready,true);assert.equal(option.funding.uses,4-round);
+   const r=act(s,id+'-attack',id);s=commit(r);
+   assert.equal(r.result.manaDelta,-3);assert.equal(r.result.elapsed,5);
+   assert.equal(s.actors[other].living.health.hp,before-r.result.combat.damage);
+   exchanges.push({actor:id,hit:r.result.success,damage:r.result.combat.damage,mana:s.actors[id].mana,hp:s.actors[other].living.health.hp,elapsed:r.result.elapsed});
+  }
+  for(const id of ['a','b']){
+   assert.equal(s.actors[id].mana,0);assert.equal(ready(id).ready,false);
+   const r=act(s,id+'-attack',id);assert.equal(r.result.reason,'resource');assert.equal(r.state,s);
+  }
+  assert.equal(s.time-initial,40);assert.equal(s.revision,8);
+  return {stronger,exchanges,hp:{a:s.actors.a.living.health.hp,b:s.actors.b.living.health.hp},elapsed:s.time-initial};
+ }
+ const equal=encounter(false),unequal=encounter(true);
+ assert.ok(unequal.exchanges.filter(x=>x.actor==='a').every(x=>x.hit));
+ assert.ok(unequal.exchanges.filter(x=>x.actor==='b').every(x=>!x.hit));
+ assert.equal(unequal.hp.a,100);assert.equal(unequal.hp.b,52);
+ assert.ok(equal.hp.b>=unequal.hp.b);
+ const matches=Array.from({length:8},(_,i)=>encounter(false,i+1)),disparities=Array.from({length:8},(_,i)=>encounter(true,i+1));
+ const summary=xs=>({encounters:xs.length,aHits:xs.reduce((n,x)=>n+x.exchanges.filter(y=>y.actor==='a'&&y.hit).length,0),bHits:xs.reduce((n,x)=>n+x.exchanges.filter(y=>y.actor==='b'&&y.hit).length,0),elapsed:xs.reduce((n,x)=>n+x.elapsed,0)});
+ const matched=summary(matches),disparate=summary(disparities);assert.ok(matched.aHits>0&&matched.bHits>0);assert.equal(disparate.aHits,32);assert.equal(disparate.bHits,0);
+ ctx.diagnostic('Actual paid comparative combat '+JSON.stringify({equal,unequal,matched,disparate}));
+});
+
+test('physical endurance spends stamina rather than mana, while paid misses and rest resolve once',()=>{
+ let s=setup();s.actors.a.mana=0;s.actors.a.living.health.stamina=10;s.actors.a.living.health.maxStamina=100;
+ strike(s,'physical',{damage:12,repeatable:true});
+ const ready=()=>view(s,'a','player').combatOptions.find(x=>x.targetId==='physical');
+ assert.equal(ready().funding.uses,2);assert.deepEqual(ready().funding.limitedBy,[{resource:'stamina'}]);
+ const request=req(s,'physical'),r=resolve(s,request,'player');s=commit(r);assert.equal(r.result.staminaDelta,-5);assert.equal(r.result.manaDelta,0);assert.equal(s.actors.a.living.health.stamina,5);
+ assert.deepEqual(resolve(s,request,'player'),r);s.actors.b.attribute=200;
+ const miss=act(s,'physical');s=commit(miss);assert.equal(miss.result.success,false);assert.equal(miss.result.staminaDelta,-5);assert.equal(s.actors.a.living.health.stamina,0);
+ assert.equal(act(s,'physical').result.reason,'stamina');assert.equal(ready().ready,false);
+ s.targets.rest={location:'yard',progress:0,healthCare:{kind:'rest',hp:0,cost:0,seconds:1800,uses:1,manaRecovery:{amount:25,ceiling:100}}};
+ s.actors.a.mana=100;const rest=act(s,'rest','a','rest');s=commit(rest);assert.equal(rest.result.staminaDelta,25);assert.equal(rest.result.health.hpDelta,0);assert.equal(s.actors.a.mana,100);assert.equal(s.targets.rest.healthCare.uses,1);assert.equal(ready().funding.uses,5);
+ const bad=structuredClone(s);bad.actors.a.living.health.stamina=101;assert.throws(()=>validate(bad),/invalid stamina/);
+});
+
+test('combat breathing uses existing recovery action, spends time and never restores health or mana',()=>{
+ let s=setup();Object.assign(s.actors.a.living.health,{hp:60,stamina:0,maxStamina:100});s.actors.a.mana=0;
+ target(s,'breath','a',{kind:'recover',repeatable:true});Object.assign(s.targets.breath.context,{seconds:10,cost:0});
+ strike(s,'physical',{damage:12,repeatable:true});assert.equal(act(s,'physical').result.reason,'stamina');
+ const ready=view(s,'a','player').combatOptions.find(x=>x.targetId==='breath');assert.equal(ready.staminaGain,5);
+ const request=req(s,'breath'),r=resolve(s,request,'player');s=commit(r);assert.equal(r.result.staminaDelta,5);assert.equal(r.result.elapsed,10);assert.equal(s.actors.a.living.health.hp,60);assert.equal(s.actors.a.mana,0);
+ assert.deepEqual(resolve(s,request,'player'),r);
+ const attack=act(s,'physical');s=commit(attack);assert.equal(s.actors.a.living.health.stamina,0);assert.equal(s.time,15);
+});
+
+test('sustained physical exchanges spend and recover only actual stamina and permit a cautious exhausted NPC to withdraw',ctx=>{
+ let s=setup();s.actors.a.attribute=200;s.actors.b.attribute=80;
+ for(const id of ['a','b']){Object.assign(s.actors[id].living.health,{stamina:10,maxStamina:100});s.actors[id].mana=0;}
+ strike(s,'jab',{damage:5,repeatable:true});
+ target(s,'return','b',{kind:'strike',opponent:'a',damage:5,damageKind:'kinetic',repeatable:true});
+ for(const id of ['a','b']){target(s,'breathe-'+id,id,{kind:'recover',repeatable:true});Object.assign(s.targets['breathe-'+id].context,{cost:0,seconds:10});}
+ const exchanges=[];
+ for(let round=0;round<4;round++){
+  for(const [id,key] of [['a','jab'],['b','return']]){
+   if(s.actors[id].living.health.stamina<5){const b=act(s,'breathe-'+id,id);s=commit(b);assert.equal(b.result.staminaDelta,5);exchanges.push({actor:id,action:'breath',elapsed:b.result.elapsed});}
+   const attack=act(s,key,id);s=commit(attack);assert.equal(attack.result.staminaDelta,-5);assert.equal(attack.result.manaDelta,0);exchanges.push({actor:id,action:'strike',damage:attack.result.combat.damage,elapsed:attack.result.elapsed});
+  }
+ }
+ assert.equal(s.time,80);assert.ok(['a','b'].every(id=>s.actors[id].living.health.stamina===0&&s.actors[id].mana===0));
+ // An independent cautious combatant may choose a known withdrawal route;
+ // remove the fixture's optional breathing target before installing agency.
+ // Keep historical targets: disable breathing by moving its location.
+ s.targets['breathe-b'].location='shelter';
+ s.actors.b.agency={combatTactics:true,personality:{ambition:10,diligence:20,caution:90,compassion:20,sociability:10},relationships:{},goals:[],memory:[],consents:[],shareable:[],carePolicy:'trusted'};
+ // A new witnessed assault supplies real threat evidence after agency begins.
+ s.targets.escape={location:'yard',progress:0,travel:{to:'shelter',cost:0,seconds:2,knowledge:'escape-route'}};s.actors.b.knowledge.push('escape-route');
+ s=commit(act(s,'breathe-a'));s=commit(act(s,'jab'));
+ const withdrawal=act(s,'b','b','npc-turn');s=commit(withdrawal);assert.equal(withdrawal.result.npcAction.targetId,'escape');assert.equal(s.actors.b.location,'shelter');
+ ctx.diagnostic('Actual sustained physical exchanges '+JSON.stringify({exchanges,finalHp:{a:s.actors.a.living.health.hp,b:s.actors.b.living.health.hp},elapsed:s.time}));
+});
+
+test('contextual combat composition preserves known targets, paid effort, native timing and replay',async()=>{
+ const {inspectComposition}=await import('./gameplay.mjs');
+ let s=setup();s.actors.a.attribute=200;Object.assign(s.actors.a.living.health,{stamina:20,maxStamina:100});s.actors.a.mana=0;
+ s.actors.c={...structuredClone(s.actors.b),living:ordinaryHuman('Second opponent')};
+ strike(s,'practice-strike',{damage:12,repeatable:true});strike(s,'known-encounter',{opponent:'c',damage:5,repeatable:true});
+ const inspect=x=>inspectComposition({text:JSON.stringify(s)},s.campaignId,'player','a',x),x={template:'practice-strike',opponent:'c',tempo:'heavy',investment:1};
+ const before=JSON.stringify(s),p=inspect(x);assert.equal(p.ready,true);assert.equal(p.seconds,8);assert.ok(p.expenditure.some(z=>z.resource==='stamina'&&z.amount===8));assert.equal(JSON.stringify(s),before);
+ assert.equal(inspect({...x,investment:4}).ready,false);assert.equal(inspect({...x,opponent:'hidden'}).ready,false);
+ const request={...req(s,p.targetId),inputs:p.inputs};
+ const tampered=resolve(s,{...request,inputs:{composition:{...x,tempo:'quick'}}},'player');assert.equal(tampered.result.status,'rejected');assert.equal(tampered.state,s);
+ const result=resolve(s,request,'player');s=commit(result);assert.equal(result.result.staminaDelta,-8);assert.equal(result.result.manaDelta,0);assert.equal(result.result.combat.opponent,'c');assert.equal(s.actors.c.living.health.hp,88);assert.equal(s.actors.b.living.health.hp,100);assert.equal(result.result.elapsed,8);
+ assert.deepEqual(resolve(s,request,'player'),result);assert.equal(inspect(x).ready,false);
+});
+
+test('earned Arcane application composes a paid strike without gaining a new spell or granting a rank',async()=>{
+ const {inspectComposition}=await import('./gameplay.mjs');
+ let s=setup();s.actors.b.attribute=220;
+ const l=withArcaneRefinement(candidateArcaneLaw(3)),spell={law:'ac',name:'Flame lance',components:['flame','lance'],seconds:2};
+ registerArcane(s,{arcaneLaws:{ac:l},arcaneSpells:{flame:spell},arcaneEnroll:{b:{law:'ac',talent:{group:'magic',disciplines:['arcane'],profile:'SS'}}}});
+ function train(kind,extra={}){s.targets.train={location:'yard',progress:0,arcane:{law:'ac',kind,seconds:2,dc:1,...extra}};s=commit(act(s,'train','b','cultivate-arcane'));}
+ train('ignite');for(const subject of spell.components)train('study-principle',{subject,effort:100});for(const kind of ['weave-spell','practice-spell','prove-spell'])train(kind,{subject:'flame',...(kind==='practice-spell'?{effort:100}:{})});
+ for(let i=0;s.actors.b.mana<arcaneView(s,'b').arcane.capacity&&i<100;i++)train('circulate',{effort:100});
+ target(s,'native-lance','b',{kind:'strike',opponent:'a',damage:3,damageKind:'magical',scaling:'native',repeatable:true},{arcaneUse:{spell:'flame',application:'heat'}});
+ s.targets['native-lance'].context.cost=0;Object.assign(s.actors.b.living.health,{stamina:10,maxStamina:100});
+ const x={template:'native-lance',opponent:'a',tempo:'heavy',investment:1},p=inspectComposition({text:JSON.stringify(s)},s.campaignId,'defender','b',x);
+ assert.equal(p.ready,true);assert.equal(p.seconds,8);const cost=p.expenditure.find(e=>e.resource==='mana').amount,rank=s.arcane.b.circle,mana=s.actors.b.mana;
+ const q={...req(s,p.targetId,'b'),inputs:p.inputs},out=resolve(s,q,'defender');s=commit(out);
+ assert.equal(out.result.manaDelta,-cost);assert.equal(s.actors.b.mana,mana-cost);assert.equal(s.actors.b.living.health.stamina,10);assert.equal(s.arcane.b.circle,rank);assert.ok(out.result.combat.damage>0);assert.deepEqual(resolve(s,q,'defender'),out);
+ assert.ok(!view(s,'b','defender').combatOptions.some(o=>o.targetId===p.targetId));
+});
+test('a stamina-enabled character can catch their breath without a bespoke local recovery definition',async()=>{
+ const {inspectCombat}=await import('./gameplay.mjs');
+ let s=setup();Object.assign(s.actors.a.living.health,{hp:70,stamina:0,maxStamina:160});s.actors.a.mana=0;
+ const before=JSON.stringify(s),p=inspectCombat({text:before},s.campaignId,'player','a').options.find(x=>x.kind==='recover');
+ assert.ok(p?.ready);assert.equal(p.staminaGain,8);assert.equal(JSON.stringify(s),before);
+ const q=req(s,p.targetId),out=resolve(s,q,'player');s=commit(out);
+ assert.equal(out.result.staminaDelta,8);assert.equal(out.result.elapsed,10);assert.equal(s.actors.a.mana,0);assert.equal(s.actors.a.living.health.hp,70);
+ assert.deepEqual(resolve(s,q,'player'),out);assert.ok(s.targets[p.targetId]);
+});

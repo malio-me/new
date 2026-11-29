@@ -45,10 +45,10 @@ export function tacticalAdjustment(s,a,g,p,awareness){
  const actor=s.actors[a],n=actor.agency,h=actor.living.health,c=s.targets[g.targetId].combat,traits=n.personality;
  const hurt=Math.floor(100*(h.maxHp-h.hp)/h.maxHp),threat=awareness.threats.size>0;
  const fear=Math.max(0,...[...awareness.threats.keys()].map(k=>n.relationships[k]?.fear??0));
- const caution=traits.caution,stress=Math.floor((hurt+caution+fear)/3);
+ const caution=traits.caution,stress=Math.floor((hurt+caution+fear)/3),exhausted=Number.isSafeInteger(h.stamina)&&h.stamina<=Math.floor(h.maxStamina/10);
  let score=0;
  if(g.tactic==='pursuit')return traits.ambition-caution-hurt+20-Math.min(20,p.action.seconds)-costPressure(s,a,p);
- if(g.tactic==='retreat')return 2*hurt+caution+fear-70+failedResistance(awareness)*Math.floor(caution/3)-Math.min(20,p.action.seconds)-costPressure(s,a,p);
+ if(g.tactic==='retreat')return 2*hurt+caution+fear-70+(exhausted?40:0)+failedResistance(awareness)*Math.floor(caution/3)-Math.min(20,p.action.seconds)-costPressure(s,a,p);
  if(!c){
   const d=recoveryDefinition(s,a,s.targets[g.targetId]);
   if(threat&&d&&relevantRecovery(s,a,d,awareness.threats)){
@@ -59,7 +59,7 @@ export function tacticalAdjustment(s,a,g,p,awareness){
   }
   if(threat)score+=g.intent==='rest'||g.intent==='treat'?hurt-25:-35;return score-costPressure(s,a,p);
  }
- if(c.kind==='recover')return activeRecovery(s,a)?70+Math.min(30,activeRecovery(s,a).until-s.time)*2-costPressure(s,a,p):-100;
+ if(c.kind==='recover')return activeRecovery(s,a)?70+Math.min(30,activeRecovery(s,a).until-s.time)*2-costPressure(s,a,p):p.combat?.staminaGain&&h.stamina<=Math.floor(h.maxStamina/4)?45+Math.floor(caution/4)-Math.min(20,p.action.seconds):-100;
  if(c.kind==='team'){
   // Explicit ally-support goals express cooperation; never infer a private alliance.
   if(c.mode==='cover')score+=Math.floor(traits.compassion/2)+(threat?10:0)-Math.floor(hurt/3);
@@ -118,7 +118,7 @@ export function reactiveCombatGoals(s,a){
  const actions=Object.entries(s.targets).filter(([id,t])=>{
   if(t.secret||!recurringCombat(t)||t.context.actorId!==a||t.location!==actor.location||t.context.requiresKnowledge.some(k=>!actor.knowledge.includes(k))||n.goals.some(g=>g.targetId===id&&g.intent==='attempt'))return false;
   const c=t.combat;
-  if(c.kind==='recover')return recovering;
+  if(c.kind==='recover')return recovering||observed.threats.size>0&&Number.isSafeInteger(actor.living.health.stamina)&&actor.living.health.stamina<=Math.floor(actor.living.health.maxStamina/4);
   if(!observed.threats.size)return false;
   if(c.kind==='guard')return c.mode!=='counter'||[...observed.threats.values()].some(x=>x.kind===c.against);
   if(c.kind==='strike')return observed.threats.has(c.opponent);
@@ -134,7 +134,7 @@ export function reactiveCombatGoals(s,a){
  // combatant may consider an already known local route, not an invented safe
  // destination. The shared movement planner still determines feasibility.
  const h=actor.living.health,caution=n.personality.caution;
- if(observed.threats.size&&caution>=60&&(h.hp<=Math.floor(h.maxHp*0.4)||failedResistance(observed)>=2)){
+ if(observed.threats.size&&caution>=60&&(h.hp<=Math.floor(h.maxHp*0.4)||Number.isSafeInteger(h.stamina)&&h.stamina<=Math.floor(h.maxStamina/10)||failedResistance(observed)>=2)){
   for(const [targetId,t] of Object.entries(s.targets)){
    const route=t.travel;
    if(!route||t.secret||t.location!==actor.location||route.to===actor.location||!route.knowledge||!actor.knowledge.includes(route.knowledge)||n.goals.some(g=>!g.done&&g.targetId===targetId&&g.intent==='move'))continue;

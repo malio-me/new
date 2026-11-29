@@ -1,9 +1,15 @@
+import {sovereignConsentRelevant} from './covenant-apex.mjs';
+import {territoryConsent} from './creature-territory.mjs';
+import {dialogueDecision} from './dialogue.mjs';
+import {circleCompetitionGoals} from './academy-circle-contests.mjs';
+import {sponsorshipGoals} from './academy-sponsorship.mjs';
 import {divineIntents} from './divine-identity.mjs';
 import {estateIntents} from './lifecycle.mjs';
 import {politicalIntents} from './politics.mjs';
 import {hasCredential} from './professions.mjs';
 import {validateStewardship,civilianGoals} from './civilian-economy.mjs';
 import {validateLivelihood,livelihoodGoals} from './npc-livelihood.mjs';
+import {eventGoals} from './world-events.mjs';
 import {validateRoutine,opportunityGoals,achieved,advanceRoutine} from './world-routines.mjs';
 import {validateMilitaryStrategy,militaryGoals} from './military-strategy.mjs';
 import {tacticalOutcome,reactiveCombatGoals} from './npc-combat.mjs';
@@ -71,12 +77,71 @@ function healerGoals(s,a){
   return !n.memory.some(e=>e.actorId===a&&e.targetId===id&&(e.intent==='treat'&&e.outcome==='success'||e.intent==='request-care'&&e.outcome==='declined'));
  }).map(([targetId])=>({id:targetId,source:'rehabilitation',targetId,intent:'treat',motive:'aid',priority:30,repeat:false,done:false}));
 }
+// Reuse the ordinary clinical care preference for real incoming sacred
+// treatments. Native planners still own exact consent, funding and costs.
+function sacredResponseGoals(s,a){
+ const actor=s.actors[a],n=actor.agency;if(!actor.living.health.hp)return [];
+ const candidates=[],add=(targetId,motive,priority,intent='cultivate-mysticism')=>{if(!n.goals.some(g=>!g.done&&g.targetId===targetId))candidates.push({id:targetId,source:'rehabilitation',targetId,intent,motive,priority,repeat:false,done:false});};
+ for(const [id,t] of Object.entries(s.targets)){
+  if(t.location!==actor.location)continue;
+  const p=t.mysticism;
+  if(t.context?.actorId===a&&id.startsWith('sacred-service-')&&t.context.uses===1){
+   const z=Object.values(s.mysticismServices??{}).find(z=>t.context.successFacts.includes(z.fact));
+   // Only a named party or a local treasury manager reads the proposed terms.
+   if(z&&(!z.state||['offered','accepted'].includes(z.state.status)&&z.state.until>s.time)&&!actor.knowledge.includes(z.fact))add(id,'duty',85,'attempt');
+  }
+  if(!p)continue;
+  if(id.startsWith('sacred-restore-')&&['accept-restoration','refuse-restoration'].includes(p.kind)){
+   const x=s.targets[p.mission]?.mysticism,o=s.mysticism?.[x?.subject]?.restorationOffer;
+   if(x?.patient===a&&o?.mission===p.mission&&o.status==='offered'&&o.until>s.time&&actor.location===s.actors[x.subject]?.location){
+    const willing=willingCare(actor,x.subject);
+    if((p.kind==='accept-restoration')===willing)add(id,'survival',95);
+   }
+  }
+  if(id.startsWith('sacred-service-')&&['accept-temple-service','fund-temple-service','cancel-temple-service'].includes(p.kind)){
+   const z=s.mysticismServices?.[p.subject],o=z?.state,d=s.mysticismTemples?.[p.site];
+   if(!o||!['offered','accepted'].includes(o.status)||o.until<=s.time||!actor.knowledge.includes(z.fact))continue;
+   if(a===z.patient&&o.status==='offered'){
+    if((p.kind==='accept-temple-service'&&willingCare(actor,z.provider))||(p.kind==='cancel-temple-service'&&!willingCare(actor,z.provider)))add(id,'survival',95);
+   }
+   if(p.kind==='fund-temple-service'&&a!==z.provider&&a!==z.patient&&!o.funder&&o.status==='accepted'&&d&&s.organisations[d.organisation]?.roles[s.organisations[d.organisation]?.members[a]?.role]?.permissions.includes('treasury')&&n.personality.compassion>=40)add(id,'duty',90);
+  }
+ }
+ return candidates;
+}
+function nativeGoalRelevant(s,a,g){
+ const t=s.targets[g.targetId],p=t?.covenant,rite=t?.mysticism,m=s.mysticism?.[a],rank=m?.proofs.length??0;
+ if(g.id.startsWith('firmament-')&&t?.godhood?.kind==='manifest-authority'){
+  const f=s.divineFirmaments?.[a],r=f?.proofs.length??0;
+  if(r>=7){const contest=Object.values(s.targets).find(x=>x.godhood?.kind==='oppose-manifestation'&&x.godhood.subject===f.domain);const other=s.divineFirmaments?.[contest?.godhood.rival];if(!other||other.proofs.length<7||r>=8&&other.proofs.length>=8)return false;}
+ }
+ if(t?.godhood?.kind==='draw-essence'&&t.location!==s.actors[a].location&&Object.values(s.divineEssenceSources??{}).some(z=>z.location===s.actors[a].location&&z.law===t.godhood.law&&z.remaining>0&&s.actors[a].knowledge.includes(z.fact)))return false;
+ if(g.id.endsWith('-pilgrim-chapel-visit')){const source=s.mysticism?.a;return rank>=2&&m.charge>=12&&source?.proofs.length>=16&&source.patron===m.patron&&source.sanctum?.destination&&s.mysticismSites[source.sanctum.destination]?.location===t?.travel?.to&&source.domain?.until>s.time&&!source.sanctum.revoked;}
+ // Explicit initiation curricula stop petitioning for completed proofs.
+ // Renewable fields can still be requested when a later rite needs them.
+ if(g.id.includes('-initiate-')&&m&&rite){
+  const k=rite.kind,purpose=rite.purpose;
+  if((k==='offer-intercession'||k==='petition'&&purpose==='intercession')&&rank>=4)return false;
+  if(k==='petition'&&purpose==='benediction'&&rank>=3)return false;
+  if(k==='petition'&&purpose==='vessel'&&rank>=5)return false;
+  if(k==='petition'&&purpose==='legate'&&rank>=7)return false;
+  if(k==='petition'&&purpose==='sanctification'&&rank>=8)return false;
+  if((k==='manifest'||k==='petition'&&purpose==='manifestation')&&rank>=8)return false;
+ }
+ if(p?.kind==='authorize-sovereignty')return sovereignConsentRelevant(s,t);
+ if(p?.kind==='offer-communion'&&(s.covenant?.[p.subject]?.proofs.length??0)!==1)return false;
+ if(s.spirits?.[a]&&t?.location!==s.actors[a].location&&(['resonate','regulate'].includes(p?.kind)||g.intent==='rest')){
+  const local=Object.values(s.targets).some(x=>x.location===s.actors[a].location&&(g.intent==='rest'?x.healthCare?.kind==='rest'&&x.healthCare.manaRecovery:x.covenant?.kind===p.kind&&x.covenant.law===p.law));
+  if(local)return false;
+ }
+ return true;
+}
 export function rankedGoals(s,actorId){
  const a=s.actors[actorId],n=a.agency;
- return [...n.goals.filter(g=>!g.done&&(g.nextAt??0)<=s.time&&(!g.requiresKnowledge||a.knowledge.includes(g.requiresKnowledge))),...opportunityGoals(s,a),...militaryGoals(s,actorId),...reactiveCombatGoals(s,actorId),...rehabilitationGoals(s,actorId),...healerGoals(s,actorId),...livelihoodGoals(s,actorId),...civilianGoals(s,actorId)].map(g=>({g,score:goalScore(s,actorId,g)})).sort((a,b)=>b.score-a.score||(a.g.id<b.g.id?-1:a.g.id>b.g.id?1:0)).map(x=>x.g);
+ return [...n.goals.filter(g=>!g.done&&(g.nextAt??0)<=s.time&&(!g.requiresKnowledge||a.knowledge.includes(g.requiresKnowledge))&&nativeGoalRelevant(s,actorId,g)),...opportunityGoals(s,a),...eventGoals(s,a),...militaryGoals(s,actorId),...reactiveCombatGoals(s,actorId),...rehabilitationGoals(s,actorId),...healerGoals(s,actorId),...sacredResponseGoals(s,actorId),...livelihoodGoals(s,actorId),...civilianGoals(s,actorId),...sponsorshipGoals(s,actorId),...circleCompetitionGoals(s,actorId)].map(g=>({g,score:goalScore(s,actorId,g)})).sort((a,b)=>b.score-a.score||(a.g.id<b.g.id?-1:a.g.id>b.g.id?1:0)).map(x=>x.g);
 }
 export function finishGoal(s,actorId,goal,targetId,intent,result,traveling=false){
- const a=s.actors[actorId],n=a.agency,g=['opportunity','military','combat','rehabilitation','livelihood','commerce','civilian'].includes(goal.source)?goal:n.goals.find(g=>g.id===goal.id);
+ const a=s.actors[actorId],n=a.agency,g=['opportunity','military','combat','rehabilitation','livelihood','commerce','civilian','sponsorship','circle-competition','event','native-development'].includes(goal.source)?goal:n.goals.find(g=>g.id===goal.id);
  if(!traveling&&achieved(result)&&!g.repeat)g.done=true;
  advanceRoutine(a,g,s.time,traveling);
  remember(s,n,actorId,targetId,intent,(n.combatTactics&&!traveling?tacticalOutcome(result):null)??result.social?.outcome??(result.success?'success':'failure'));
@@ -108,9 +173,11 @@ export function prepareInteraction(s,a,t,q){
  const seconds=consent?p.consentSeconds:p.seconds;
  if(consent&&(!p.uses||s.time>Number.MAX_SAFE_INTEGER-seconds-p.consentWindow))return {reason:!p.uses?'supplies':'overflow'};
  const n=npc.agency,r=relation(n,q.actorId),disposition=r.trust-r.resentment;
+ if(q.inputs){if(consent||p.kind!=='greet')return {reason:'unsupported'};const d=dialogueDecision(s,q,npcId,disposition);return {npcId,...d,window:0,action:{cost:0,seconds,dc:0}};}
  let outcome,topic;
  if(consent)outcome=willingCare(npc,q.actorId)?'accepted':'declined';
  else if(p.kind==='greet')outcome=disposition+n.personality.sociability>=25?'welcomed':'reserved';
+ else if(territoryConsent(s,q,npcId)){outcome=territoryConsent(s,q,npcId).allowed?'shared':'declined';if(outcome==='shared')topic=p.topic;}
  else {outcome=n.shareable.includes(p.topic)&&npc.knowledge.includes(p.topic)&&disposition>=20+Math.floor(n.personality.caution/4)?'shared':'declined';if(outcome==='shared')topic=p.topic;}
  return {npcId,outcome,topic,window:consent?p.consentWindow:0,action:{cost:0,seconds,dc:0}};
 }
@@ -121,8 +188,9 @@ export function applyInteraction(s,q,p){
   if(p.outcome==='accepted')n.consents.push({actorId:q.actorId,targetId:q.targetId,expiresAt:s.time+p.window,revision:s.revision});
  }else if(p.outcome==='welcomed'&&!n.memory.some(e=>e.actorId===q.actorId&&e.intent==='interact'&&e.outcome==='welcomed'))adjust(n,q.actorId,{trust:1});
  else if(p.outcome==='shared'&&!s.actors[q.actorId].knowledge.includes(p.topic))s.actors[q.actorId].knowledge.push(p.topic);
+ if(p.delta)adjust(n,q.actorId,p.delta);
  remember(s,n,q.actorId,q.targetId,q.intent,p.outcome);
- return {npcId:p.npcId,outcome:p.outcome,...(p.topic?{topic:p.topic}:{})};
+ return {npcId:p.npcId,outcome:p.outcome,...(p.topic?{topic:p.topic}:{}),...(p.dialogue?{dialogue:p.dialogue}:{})};
 }
 
 // An observed assault changes the defender's own disposition, not its decisions.

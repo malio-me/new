@@ -1,3 +1,6 @@
+import {embodiedDevelopment} from './native-durability.mjs';
+import {mcRealm} from './martial-mc01.mjs';
+import {fieldRemedy} from './field-items.mjs';
 import {deceased} from './lifecycle.mjs';
 import {hasCredential} from './professions.mjs';
 import {hasCareConsent,completeCare} from './npc-agency.mjs';
@@ -22,8 +25,13 @@ export function validatePhysical(t){
 export function validateCare(t,s){
  const c=t.healthCare;
  if(!record(c)||!['rest','treat'].includes(c.kind)||!uint(c.hp)||!uint(c.cost)||!uint(c.seconds)||!c.seconds||!uint(c.uses)||!optionalTags(c.requires))throw Error('invalid health care');
+ if(c.manaRecovery!==undefined){
+  const m=c.manaRecovery;
+  if(c.kind!=='rest'||c.hp!==0||c.cost!==0||c.uses!==1||c.seconds<1800||!record(m)||Object.keys(m).length!==2||!uint(m.amount)||!m.amount||m.amount>25||m.ceiling!==100||Object.keys(c).some(k=>!['kind','hp','cost','seconds','uses','requires','manaRecovery'].includes(k))||Object.keys(t).some(k=>!['location','progress','healthCare'].includes(k)))throw Error('invalid ordinary mana rest');
+ } 
+ if(c.remedy!==undefined&&(c.remedy!==true||t.portableItem!==true||!c.medicine||c.patient!==undefined||c.injuryId!==undefined||c.kind!=='treat'))throw Error('invalid field remedy');
  if(c.kind==='rest'&&(Object.hasOwn(c,'patient')||Object.hasOwn(c,'injuryId')))throw Error('rest is self-only HP recovery');
- if(c.patient!==undefined&&!label(c.patient)||c.injuryId!==undefined&&!label(c.injuryId)||!c.hp&&!c.injuryId)throw Error('invalid treatment');
+ if(c.patient!==undefined&&!label(c.patient)||c.injuryId!==undefined&&!label(c.injuryId)||!c.hp&&!c.injuryId&&!c.remedy&&!c.manaRecovery)throw Error('invalid treatment');
  if(Object.hasOwn(c,'consentWindow')||Object.hasOwn(c,'consentSeconds'))if(c.kind!=='treat'||!label(c.patient)||!uint(c.consentWindow)||!c.consentWindow||!uint(c.consentSeconds)||!c.consentSeconds)throw Error('invalid consent conditions');
  if(c.knowledge!==undefined&&!label(c.knowledge))throw Error('invalid care knowledge');
  if(c.medicine!==undefined){const m=c.medicine;if(!record(m)||Object.keys(m).some(k=>!['item','amount'].includes(k))||!label(m.item)||!uint(m.amount)||!m.amount||c.kind!=='treat'||s&&(!Object.hasOwn(s.goods?.items??{},m.item)||s.goods.items[m.item].kind!=='medicine'))throw Error('invalid medicinal treatment');}
@@ -57,15 +65,61 @@ export function prepareCare(s,a,t,q,principal){
  if(!c.uses)return {reason:'supplies'};
  if(c.medicine&&(!Object.hasOwn(s.goods?.stocks?.[q.actorId]??{},c.medicine.item)||s.goods.stocks[q.actorId][c.medicine.item]<c.medicine.amount||s.goods?.items[c.medicine.item]?.kind!=='medicine'))return {reason:'medicine-stock'};
  const h=patient.living.health;
+ if(c.manaRecovery){
+  if(a.combatRecovery?.until>s.time)return {reason:'combat-recovery'};
+  const manaGain=Math.max(0,Math.min(c.manaRecovery.amount,c.manaRecovery.ceiling-a.mana));
+  const staminaGain=Object.hasOwn(h,'stamina')?staminaRecovery(h,c.manaRecovery.amount):0;
+  return manaGain||staminaGain?{patientId,actorId:q.actorId,hp:0,manaGain,staminaGain,action:{cost:0,seconds:c.seconds,dc:0}}:{reason:'no-recovery-needed'};
+ }
  if(c.injuryId&&!h.injuries.some(i=>i.id===c.injuryId))return {reason:'injury-absent'};
- const hp=Math.min(c.hp,h.maxHp-h.hp);if(!hp&&!c.injuryId)return {reason:'no-recovery-needed'};
- return {patientId,actorId:q.actorId,hp,injuryId:c.injuryId,...(c.medicine?{medicine:{...c.medicine}}:{}),action:{cost:c.cost,seconds:c.seconds,dc:0}};
+ const injuryId=c.remedy?fieldRemedy(c,h):c.injuryId;if(c.remedy&&!injuryId)return {reason:'injury-absent'};
+ const hp=Math.min(c.hp,h.maxHp-h.hp);if(!hp&&!injuryId)return {reason:'no-recovery-needed'};
+ return {patientId,actorId:q.actorId,hp,injuryId,...(c.medicine?{medicine:{...c.medicine}}:{}),action:{cost:c.cost,seconds:c.seconds,dc:0}};
 }
 export function applyCare(s,targetId,p){
  const h=s.actors[p.patientId].living.health;h.hp+=p.hp;
+ if(p.manaGain||p.staminaGain){s.actors[p.actorId].mana+=p.manaGain;if(p.staminaGain)h.stamina+=p.staminaGain;return {patientId:p.patientId,hpDelta:0,hp:h.hp,manaDelta:p.manaGain,...(p.staminaGain?{staminaDelta:p.staminaGain,stamina:h.stamina}:{}),incapacitated:h.hp===0};}
  if(p.injuryId)h.injuries=h.injuries.filter(i=>i.id!==p.injuryId);
  if(p.medicine){const stock=s.goods.stocks[p.actorId],{item,amount}=p.medicine;stock[item]-=amount;if(!stock[item])delete stock[item];}
  s.targets[targetId].healthCare.uses--;
  completeCare(s,p.patientId,p.actorId,targetId);
  return {patientId:p.patientId,hpDelta:p.hp,hp:h.hp,...(p.injuryId?{treatedInjury:p.injuryId}:{}),...(p.medicine?{medicineConsumed:{...p.medicine}}:{}),incapacitated:h.hp===0};
+}
+
+// Physical endurance belongs to living health. Existing snapshots without
+// stamina retain their previous costs. No implied conversion of native units.
+export function preparePhysicalExertion(a,t,combat,action){
+ const h=a.living?.health,c=t.combat;
+ if(!h||!Object.hasOwn(h,'stamina')||!combat||!c)return {cost:0,mana:action.cost};
+ const bodily=c.kind==='strike'&&c.damageKind==='kinetic'||c.kind==='guard'&&c.mode!=='counter'||['team','position'].includes(c.kind);
+ if(!bodily)return {cost:0,mana:action.cost};
+ const native=!!c.scaling||!!t.martialUse||!!t.martialIntentUse||!!t.arcaneUse||!!t.runicUse||!!t.soulAccess||!!t.dimensionalUse||!!t.transmutationUse||!!t.covenantUse||!!t.mysticismUse||!!t.godhoodUse||!!c.weaponPower||!!combat.weapon?.activation;
+ const tempo=c.tempo==='heavy'?8:c.tempo==='quick'?2:5;
+ const cost=native?tempo:Math.max(1,action.cost,tempo);
+ if(h.stamina<cost)return {reason:'stamina'};
+ return {cost,mana:native?action.cost:0};
+}
+
+// Only earned bodily capabilities extend endurance. Aptitude affects the
+// route to attainment, not an arbitrary second stamina grade.
+export function enduranceDevelopment(s,id){
+ const m=s.martial?.[id],g=s.transmutation?.[id];
+ const realm=m?.mc01?mcRealm(m):m?.proofs?.length??0;
+ const integrated=['heart','lung'].every(k=>g?.integrated?.includes(k));
+ const original=10*realm+(integrated?20:0)+(integrated&&g.refinement==='endurance'?30:0);
+ return Math.max(original,...embodiedDevelopment(s,id).map(([,depth])=>10*(2**depth-1)));
+}
+export function growEndurance(before,after,id){
+ const h=after.actors[id].living?.health;
+ if(!h||!Object.hasOwn(h,'stamina'))return 0;
+ const gain=Math.max(0,enduranceDevelopment(after,id)-enduranceDevelopment(before,id));
+ if(!gain)return 0;
+ const delta=Math.min(gain,Number.MAX_SAFE_INTEGER-h.maxStamina);
+ h.maxStamina+=delta;
+ // Capacity is earned, not a free refill of spent stamina.
+ return delta;
+}
+export function staminaRecovery(h,base){
+ if(!Object.hasOwn(h,'stamina'))return 0;
+ return Math.min(h.maxStamina-h.stamina,Number(BigInt(base)*BigInt(h.maxStamina)/100n));
 }
